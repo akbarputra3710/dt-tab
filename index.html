@@ -367,6 +367,8 @@
     <img src="back%20to%20top%20button1.png" alt="" width="288" height="287" loading="lazy" decoding="async">
   </button>
 
+<script>document.documentElement.lang = 'en';</script>
+<script>document.documentElement.lang = 'en-US';</script>
 <script>
   const data = [
     {type:'header', text:'Email'},
@@ -746,5 +748,112 @@
     });
   });
 </script>
+
+<!-- ===== Local Data Hoarder (inspired by hoardy-web / webdown / archivebox) ===== -->
+<script>
+(function () {
+  'use strict';
+
+  /* IndexedDB store: best-effort snapshots of visited pages */
+  var DB_NAME = 'quicklinks-hoarder';
+  var DB_VERSION = 1;
+  var STORE = 'snapshots';
+
+  function openDB() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(STORE)) {
+          var os = db.createObjectStore(STORE, { keyPath: 'url' });
+          os.createIndex('savedAt', 'savedAt');
+        }
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+
+  function idbPut(record) {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(record);
+        tx.oncomplete = function () { resolve(); db.close(); };
+        tx.onerror = function () { reject(tx.error); db.close(); };
+      });
+    });
+  }
+
+  /* 1. Persist the link directory itself so the site can be restored from saved data */
+  try {
+    localStorage.setItem('ql.directory.v1', JSON.stringify(data));
+    localStorage.setItem('ql.directory.savedAt', String(Date.now()));
+  } catch (e) {}
+
+  /* 2. Visit history + click archiving */
+  document.getElementById('linklist').addEventListener('click', function (ev) {
+    var a = ev.target && ev.target.closest ? ev.target.closest('a.link-pill') : null;
+    if (!a) return;
+    var record = { label: a.textContent, url: a.href, visitedAt: Date.now() };
+
+    try {
+      var hist = JSON.parse(localStorage.getItem('ql.history.v1') || '[]');
+      hist.push(record);
+      if (hist.length > 500) hist = hist.slice(-500);
+      localStorage.setItem('ql.history.v1', JSON.stringify(hist));
+    } catch (e) {}
+
+    /* Best-effort snapshot (hoardy-web/webdown-style). Cross-origin pages
+       often block this via CORS; failures are ignored silently. */
+    if (window.fetch) {
+      fetch(a.href, { mode: 'cors', credentials: 'omit' })
+        .then(function (res) {
+          var type = res.headers.get('content-type') || '';
+          if (type.indexOf('text/html') === -1) return null;
+          return res.text().then(function (html) {
+            return idbPut({ url: a.href, label: a.textContent, savedAt: Date.now(), status: res.status, html: html });
+          });
+        })
+        .catch(function () {});
+    }
+  }, true);
+
+  /* 3. Console helpers to inspect/export the hoarded data */
+  window.qlHoard = {
+    exportHistory: function () { return JSON.parse(localStorage.getItem('ql.history.v1') || '[]'); },
+    listSnapshots: function () {
+      return openDB().then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var tx = db.transaction(STORE, 'readonly');
+          var req = tx.objectStore(STORE).getAll();
+          req.onsuccess = function () { resolve(req.result); db.close(); };
+          req.onerror = function () { reject(req.error); db.close(); };
+        });
+      });
+    },
+    clear: function () {
+      localStorage.removeItem('ql.history.v1');
+      return openDB().then(function (db) {
+        return new Promise(function (resolve) {
+          var tx = db.transaction(STORE, 'readwrite');
+          tx.objectStore(STORE).clear();
+          tx.oncomplete = function () { resolve(); db.close(); };
+        });
+      });
+    }
+  };
+})();
+</script>
+
+<!-- ===== LiteSpeed-Cache-equivalent offline caching (Service Worker) ===== -->
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  });
+}
+</script>
+
 </body>
 </html>
